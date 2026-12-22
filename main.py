@@ -482,7 +482,6 @@ def schedule_update(stage_dir):
     script = f"""import os
 import shutil
 import subprocess
-import sys
 import time
 
 app = os.path.normpath({str(BASE_DIR)!r})
@@ -490,15 +489,15 @@ stage = os.path.normpath({str(stage_dir)!r})
 launcher = os.path.normpath({str(launcher)!r})
 parent_pid = {os.getpid()}
 
-while True:
+deadline = time.time() + 30
+while time.time() < deadline:
     result = subprocess.run(
-        ["tasklist", "/FI", f"PID eq {{parent_pid}}", "/FO", "CSV", "/NH"],
+        ["tasklist", "/FI", "PID eq " + str(parent_pid), "/FO", "CSV", "/NH"],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
     )
-    output = result.stdout.strip()
-    if not output or not any(line.startswith('"') for line in output.splitlines()):
+    if ('",\"' + str(parent_pid) + '\",') not in result.stdout:
         break
     time.sleep(0.5)
 
@@ -514,7 +513,12 @@ for name in os.listdir(stage):
     else:
         shutil.copy2(source, destination)
 
-subprocess.Popen([launcher], cwd=app, shell=True)
+comspec = os.environ.get("COMSPEC", "cmd.exe")
+subprocess.Popen(
+    [comspec, "/d", "/c", "call", launcher],
+    cwd=app,
+    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+)
 """
 
     updater_script.write_text(script, encoding="utf-8")
