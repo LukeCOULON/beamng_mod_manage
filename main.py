@@ -1035,9 +1035,195 @@ def clean_vehicle_filename(brand, name, years):
         elif maximum:
             year_text = str(maximum)
 
-    suffix = f"-{safe_name(year_text)}" if year_text else ""
+    if not year_text and isinstance(years, dict):
+        year_text = str(
+            years.get("generation")
+            or years.get("gen")
+            or ""
+        )
+
+    safe_year = safe_name(year_text)
+    suffix = (
+        f"-{safe_year}"
+        if safe_year and safe_year not in name
+        else ""
+    )
 
     return f"{brand}-{name}{suffix}.zip"
+
+
+def vehicle_generation(years):
+
+    if isinstance(years, dict):
+
+        minimum = years.get("min")
+        maximum = years.get("max")
+
+        if minimum is None:
+            minimum = years.get("start")
+
+        if maximum is None:
+            maximum = years.get("end")
+
+        if minimum is not None or maximum is not None:
+
+            if minimum is not None and maximum is not None:
+                return f"{minimum}-{maximum}"
+
+            if minimum is not None:
+                return f"{minimum}-"
+
+            return f"-{maximum}"
+
+        for key in ("generation", "gen"):
+            if years.get(key) is not None:
+                return safe_name(years.get(key))
+
+    if years is not None and str(years).strip():
+        return safe_name(years)
+
+    return "unknown"
+
+
+def unique_archive_path(folder, filename):
+
+    candidate = folder / filename
+
+    if not candidate.exists():
+        return candidate
+
+    stem = Path(filename).stem
+    suffix = Path(filename).suffix or ".zip"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    candidate = folder / f"{stem}_{timestamp}{suffix}"
+    counter = 2
+
+    while candidate.exists():
+        candidate = folder / f"{stem}_{timestamp}_{counter}{suffix}"
+        counter += 1
+
+    return candidate
+
+
+# ============================================================
+# IDENTITE MANUELLE DU VEHICULE
+# ============================================================
+
+UNKNOWN_VEHICLE_VALUES = {
+    "",
+    "inconnu",
+    "inconnue",
+    "unknown",
+    "n/a",
+    "na",
+    "none",
+    "null",
+    "non renseigne",
+    "non renseigné",
+}
+
+
+def is_unknown_vehicle_value(value):
+
+    if value is None:
+        return True
+
+    normalized = str(value).strip().lower()
+    normalized = normalized.replace("_", " ").replace("-", " ")
+    normalized = " ".join(normalized.split())
+
+    return normalized in UNKNOWN_VEHICLE_VALUES
+
+
+def prompt_vehicle_identity(brand, name, archive_name):
+
+    brand_missing = is_unknown_vehicle_value(brand)
+    name_missing = is_unknown_vehicle_value(name)
+
+    if not brand_missing and not name_missing:
+        return brand, name
+
+    print()
+    answer = input(
+        "  La marque ou le modèle n'a pas été détecté. "
+        "Souhaitez-vous les préciser ? (o/n) : "
+    ).strip().lower()
+
+    if answer not in ("o", "oui", "y", "yes"):
+        return (
+            "inconnu" if brand_missing else brand,
+            str(archive_name) if name_missing else name,
+        )
+
+    if brand_missing:
+        brand = input("  Marque : ").strip() or "inconnu"
+
+    if name_missing:
+        name = input("  Modèle : ").strip() or str(archive_name)
+
+    return brand, name
+
+
+KNOWN_VEHICLE_BRANDS = (
+    "acura", "alfa romeo", "aston martin", "audi", "bmw", "bentley",
+    "bugatti", "buick", "cadillac", "chevrolet", "chrysler", "citroen",
+    "dacia", "dodge", "ferrari", "fiat", "ford", "gmc", "honda",
+    "hyundai", "infiniti", "jaguar", "jeep", "kia", "lamborghini",
+    "land rover", "lexus", "lotus", "mazda", "mercedes",
+    "mercedes-benz", "mini", "mitsubishi", "nissan", "opel", "peugeot",
+    "polestar", "porsche", "renault", "rolls royce", "seat", "skoda",
+    "subaru", "tesla", "toyota", "volkswagen", "volvo",
+)
+
+
+def infer_vehicle_identity_from_filename(filename):
+
+    text = re.sub(r"\.(zip|rar|7z)$", "", str(filename), flags=re.I)
+    text = re.sub(r"[_-]?modland(?:\.net)?$", "", text, flags=re.I)
+    text = re.sub(
+        r"\bver(?:sion)?\.?\s*\d+(?:\.\d+)*(?:[^ ]*)$",
+        "",
+        text,
+        flags=re.I,
+    )
+    text = re.sub(r"[_-]+", " ", text).strip()
+    text = re.sub(r"\s+", " ", text)
+
+    if not text:
+        return "inconnu", "inconnu", {}
+
+    lowered = text.lower()
+    brand = "inconnu"
+    remainder = text
+
+    for known_brand in sorted(KNOWN_VEHICLE_BRANDS, key=len, reverse=True):
+        if lowered == known_brand or lowered.startswith(known_brand + " "):
+            brand = text[:len(known_brand)]
+            remainder = text[len(known_brand):].strip(" -")
+            break
+
+    if brand == "inconnu":
+        parts = text.split(" ", 1)
+        brand = parts[0]
+        remainder = parts[1] if len(parts) > 1 else "inconnu"
+
+    generation = None
+    match = re.search(r"\(([A-Za-z]*\d+[A-Za-z]*|\d{3,4})\)", remainder)
+    if match:
+        generation = match.group(1)
+    else:
+        match = re.search(
+            r"\b([A-Za-z]{1,3}\d{2,4}[A-Za-z]?|\d{3,4})\b",
+            remainder,
+        )
+        if match:
+            generation = match.group(1)
+
+    years = {"generation": generation} if generation else {}
+    model = remainder.strip() or "inconnu"
+
+    return brand, model, years
 
 
 # ============================================================
@@ -1087,10 +1273,37 @@ def detect_archive(archive):
 
     with zipfile.ZipFile(archive, "r") as zip_file:
 
+        entries = zip_file.infolist()
         names = [
             name.replace("\\", "/").lower()
             for name in zip_file.namelist()
         ]
+
+    archive_size = archive.stat().st_size
+    three_d_extensions = (
+        ".dae", ".cdae", ".fbx", ".obj", ".3ds",
+        ".gltf", ".glb", ".mesh",
+    )
+    three_d_names = [
+        name for name in names
+        if not name.endswith("/")
+        and name.rsplit("/", 1)[-1].lower().endswith(
+            three_d_extensions
+        )
+    ]
+    has_three_d = bool(three_d_names)
+
+    has_vehicle_structure = any(
+        name.startswith("vehicles/")
+        or "/vehicles/" in name
+        or name.endswith(".jbeam")
+        for name in names
+    )
+    has_map_structure = any(
+        name.startswith("levels/")
+        or "/levels/" in name
+        for name in names
+    )
 
     # --------------------------------------------------------
     # DETECTION VEHICULE
@@ -1098,10 +1311,16 @@ def detect_archive(archive):
 
     info = read_vehicle_info(archive)
 
-    if info:
+    if info is not None:
 
-        brand = info.get("Brand", "inconnu")
-        name = info.get("Name", archive.stem)
+        brand = info.get("Brand")
+        name = info.get("Name")
+
+        brand, name = prompt_vehicle_identity(
+            brand,
+            name,
+            archive.stem,
+        )
 
         years = info.get("Years", {})
 
@@ -1125,7 +1344,8 @@ def detect_archive(archive):
             "filename": filename,
             "stable_key": (
                 f"vehicle:{safe_name(brand)}:"
-                f"{safe_name(name)}"
+                f"{safe_name(name)}:"
+                f"{safe_name(vehicle_generation(years))}"
             )
         }
 
@@ -1133,10 +1353,12 @@ def detect_archive(archive):
     # DETECTION MAP
     # --------------------------------------------------------
 
-    is_map = any(
-        name.startswith("levels/")
-        or "/levels/" in name
-        for name in names
+    is_map = has_map_structure or (
+        has_three_d
+        and any(
+            "/levels/" in name or name.startswith("levels/")
+            for name in names
+        )
     )
 
     if is_map:
@@ -1148,7 +1370,45 @@ def detect_archive(archive):
             "years": {},
             "description": "",
             "filename": archive.name,
-            "stable_key": f"map:{safe_name(archive.stem)}"
+            "stable_key": f"map:{safe_name(archive.stem)}",
+            "archive_size": archive_size,
+            "three_d_file_count": len(three_d_names),
+        }
+
+    # Les archives contenant des modèles 3D mais aucun info.json peuvent
+    # encore être des véhicules (souvent avec uniquement des fichiers JBeam/Dae).
+    if has_three_d or has_vehicle_structure:
+
+        brand, name, years = infer_vehicle_identity_from_filename(
+            archive.stem
+        )
+
+        brand, name = prompt_vehicle_identity(
+            brand,
+            name,
+            archive.stem,
+        )
+
+        filename = clean_vehicle_filename(
+            brand,
+            name,
+            years
+        )
+
+        return {
+            "type": "vehicle",
+            "brand": str(brand),
+            "name": str(name),
+            "years": years,
+            "description": "",
+            "filename": filename,
+            "stable_key": (
+                f"vehicle:{safe_name(brand)}:"
+                f"{safe_name(name)}:"
+                f"{safe_name(vehicle_generation(years))}"
+            ),
+            "archive_size": archive_size,
+            "three_d_file_count": len(three_d_names),
         }
 
     # --------------------------------------------------------
@@ -1162,7 +1422,9 @@ def detect_archive(archive):
         "years": {},
         "description": "",
         "filename": archive.name,
-        "stable_key": f"ui:{safe_name(archive.stem)}"
+        "stable_key": f"ui:{safe_name(archive.stem)}",
+        "archive_size": archive_size,
+        "three_d_file_count": len(three_d_names),
     }
 
 
@@ -1294,22 +1556,25 @@ def install_archive(config, registry, archive, source="installation", note=""):
     destination_folder.mkdir(parents=True, exist_ok=True)
     destination = destination_folder / meta["filename"]
 
+    if normalize_path(archive) != normalize_path(destination) and destination.exists():
+        destination = unique_archive_path(
+            destination_folder,
+            meta["filename"]
+        )
+        success("Un fichier portant ce nom existe déjà : nouvelle version créée.")
+
     if normalize_path(archive) != normalize_path(destination):
-
-        if destination.exists():
-            warning("Un fichier portant ce nom existe déjà.")
-            answer = input("  Remplacer le fichier actif ? (o/n) : ").lower().strip()
-            if answer != "o":
-                return None
-
         shutil.copy2(archive, destination)
 
     history_folder = version_folder(meta)
     history_folder.mkdir(parents=True, exist_ok=True)
 
-    history_archive = history_folder / (
-        f"{Path(meta['filename']).stem}_"
-        f"{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
+    history_archive = unique_archive_path(
+        history_folder,
+        (
+            f"{Path(meta['filename']).stem}_"
+            f"{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
+        )
     )
 
     if normalize_path(archive) != normalize_path(history_archive):
@@ -1505,16 +1770,10 @@ def scan_existing(config, registry):
                 exist_ok=True
             )
 
-            history_archive = history_folder / archive.name
-
-            # Evite d'écraser une archive historique existante.
-            if history_archive.exists():
-
-                history_archive = history_folder / (
-                    f"{archive.stem}_"
-                    f"{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-                    f"{archive.suffix}"
-                )
+            history_archive = unique_archive_path(
+                history_folder,
+                archive.name
+            )
 
             shutil.copy2(
                 archive,
