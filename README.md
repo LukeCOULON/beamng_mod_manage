@@ -1,7 +1,7 @@
 # BeamNG Mod Loader
 
 ## Lancement
-Double-clique sur `Lancer.bat`. Python 3 doit être installé.
+Double-cliquez sur `Lancer.bat`. Python 3 doit être installé.
 
 ## Mise a jour automatique
 Au démarrage, l’application vérifie le fichier `version.txt` du dépôt GitHub

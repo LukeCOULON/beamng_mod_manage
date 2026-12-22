@@ -474,7 +474,6 @@ def prepare_update_stage(update_dir, branch):
 
 
 def schedule_update(stage_dir):
-
     update_dir = stage_dir.parent
     launcher = BASE_DIR / "Lancer.bat"
     updater_script = update_dir / "apply_update.py"
@@ -486,7 +485,6 @@ import time
 
 app = os.path.normpath({str(BASE_DIR)!r})
 stage = os.path.normpath({str(stage_dir)!r})
-launcher = os.path.normpath({str(launcher)!r})
 parent_pid = {os.getpid()}
 
 deadline = time.time() + 30
@@ -497,7 +495,8 @@ while time.time() < deadline:
         stderr=subprocess.DEVNULL,
         text=True,
     )
-    if ('",\"' + str(parent_pid) + '\",') not in result.stdout:
+    running = ('","' + str(parent_pid) + '","') in result.stdout
+    if not running:
         break
     time.sleep(0.5)
 
@@ -515,7 +514,7 @@ for name in os.listdir(stage):
 
 comspec = os.environ.get("COMSPEC", "cmd.exe")
 subprocess.Popen(
-    [comspec, "/d", "/c", "call", launcher],
+    [comspec, "/d", "/c", "call", {str(launcher)!r}],
     cwd=app,
     creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
 )
@@ -526,7 +525,7 @@ subprocess.Popen(
     subprocess.Popen(
         [sys.executable, str(updater_script)],
         cwd=str(update_dir),
-        creationflags=subprocess.DETACHED_PROCESS if os.name == "nt" else 0,
+        creationflags=subprocess.DETACHED_PROCESS,
     )
 
 
