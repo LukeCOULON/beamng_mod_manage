@@ -477,30 +477,51 @@ def schedule_update(stage_dir):
 
     update_dir = stage_dir.parent
     launcher = BASE_DIR / "Lancer.bat"
-    updater_script = update_dir / "apply_update.bat"
+    updater_script = update_dir / "apply_update.py"
 
-    script = (
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        "setlocal\r\n"
-        f"set \"APP={BASE_DIR}\"\r\n"
-        f"set \"STAGE={stage_dir}\"\r\n"
-        f"set \"PID={os.getpid()}\"\r\n"
-        ":wait\r\n"
-        "tasklist /FI \"PID eq %PID%\" 2>NUL | find \"%PID%\" >NUL\r\n"
-        "if not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait)\r\n"
-        "robocopy \"%STAGE%\" \"%APP%\" /E /NFL /NDL /NJH /NJS\r\n"
-        "if errorlevel 8 exit /b 1\r\n"
-        f"start \"\" /D \"{BASE_DIR}\" \"{launcher}\"\r\n"
-        "endlocal\r\n"
+    script = f"""import os
+import shutil
+import subprocess
+import sys
+import time
+
+app = os.path.normpath({str(BASE_DIR)!r})
+stage = os.path.normpath({str(stage_dir)!r})
+launcher = os.path.normpath({str(launcher)!r})
+parent_pid = {os.getpid()}
+
+while True:
+    result = subprocess.run(
+        ["tasklist", "/FI", f"PID eq {{parent_pid}}", "/FO", "CSV", "/NH"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
     )
+    output = result.stdout.strip()
+    if not output or not any(line.startswith('"') for line in output.splitlines()):
+        break
+    time.sleep(0.5)
+
+time.sleep(1)
+
+for name in os.listdir(stage):
+    source = os.path.join(stage, name)
+    destination = os.path.join(app, name)
+    if os.path.isdir(source):
+        if os.path.exists(destination):
+            shutil.rmtree(destination)
+        shutil.copytree(source, destination)
+    else:
+        shutil.copy2(source, destination)
+
+subprocess.Popen([launcher], cwd=app, shell=True)
+"""
 
     updater_script.write_text(script, encoding="utf-8")
 
     subprocess.Popen(
-        [str(updater_script)],
+        [sys.executable, str(updater_script)],
         cwd=str(update_dir),
-        shell=True,
         creationflags=subprocess.DETACHED_PROCESS if os.name == "nt" else 0,
     )
 
