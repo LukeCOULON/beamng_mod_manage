@@ -137,6 +137,31 @@ def format_bytes(size):
     return f"{size} octets"
 
 
+def vehicle_generation_label(years):
+
+    if not isinstance(years, dict):
+        if not is_unknown_vehicle_value(years):
+            return str(years)
+        return "Non détectée"
+
+    generation = years.get("generation") or years.get("gen")
+    if not is_unknown_vehicle_value(generation):
+        return str(generation)
+
+    minimum = years.get("min") or years.get("start")
+    maximum = years.get("max") or years.get("end")
+
+    if not is_unknown_vehicle_value(minimum):
+        if is_unknown_vehicle_value(maximum) or str(minimum) == str(maximum):
+            return str(minimum)
+        return f"{minimum}-{maximum}"
+
+    if not is_unknown_vehicle_value(maximum):
+        return str(maximum)
+
+    return "Non détectée"
+
+
 # ============================================================
 # AFFICHAGE
 # ============================================================
@@ -1136,33 +1161,63 @@ def is_unknown_vehicle_value(value):
     return normalized in UNKNOWN_VEHICLE_VALUES
 
 
-def prompt_vehicle_identity(brand, name, archive_name):
+def years_value_missing(years):
+
+    if not isinstance(years, dict):
+        return is_unknown_vehicle_value(years)
+
+    if any(
+        not is_unknown_vehicle_value(years.get(key))
+        for key in ("generation", "gen", "min", "max", "start", "end")
+    ):
+        return False
+
+    return True
+
+
+def prompt_vehicle_identity(brand, name, years, archive_name):
 
     brand_missing = is_unknown_vehicle_value(brand)
     name_missing = is_unknown_vehicle_value(name)
+    years_missing = years_value_missing(years)
 
-    if not brand_missing and not name_missing:
-        return brand, name
+    if not brand_missing and not name_missing and not years_missing:
+        return brand, name, years
 
     print()
     answer = input(
-        "  La marque ou le modèle n'a pas été détecté. "
+        "  La marque, le modèle ou la génération/année n'a pas été détecté(e). "
         "Souhaitez-vous les préciser ? (o/n) : "
     ).strip().lower()
 
     if answer not in ("o", "oui", "y", "yes"):
         return (
             "inconnu" if brand_missing else brand,
-            str(archive_name) if name_missing else name,
+            "inconnu" if name_missing else name,
+            years,
         )
 
     if brand_missing:
         brand = input("  Marque : ").strip() or "inconnu"
 
     if name_missing:
-        name = input("  Modèle : ").strip() or str(archive_name)
+        name = input("  Modèle : ").strip() or "inconnu"
 
-    return brand, name
+    if years_missing:
+        generation_or_year = input(
+            "  Génération ou année : "
+        ).strip()
+
+        if generation_or_year:
+            if generation_or_year.isdigit() and len(generation_or_year) == 4:
+                years = {
+                    "min": generation_or_year,
+                    "max": generation_or_year,
+                }
+            else:
+                years = {"generation": generation_or_year}
+
+    return brand, name, years
 
 
 KNOWN_VEHICLE_BRANDS = (
@@ -1221,7 +1276,32 @@ def infer_vehicle_identity_from_filename(filename):
             generation = match.group(1)
 
     years = {"generation": generation} if generation else {}
+
     model = remainder.strip() or "inconnu"
+    if generation:
+        model = re.sub(
+            rf"\(?{re.escape(generation)}\)?",
+            "",
+            model,
+            count=1,
+            flags=re.I,
+        ).strip(" -")
+
+        model_keywords = (
+            "patch", "miroir", "mirror", "detail", "detaill",
+            "detailed", "remaster", "fix",
+        )
+        if (
+            model.lower() in ("", "e92")
+            or any(
+                keyword in model.lower()
+                for keyword in model_keywords
+            )
+        ):
+            model = "inconnu"
+
+    if not model:
+        model = "inconnu"
 
     return brand, model, years
 
@@ -1316,16 +1396,17 @@ def detect_archive(archive):
         brand = info.get("Brand")
         name = info.get("Name")
 
-        brand, name = prompt_vehicle_identity(
-            brand,
-            name,
-            archive.stem,
-        )
-
         years = info.get("Years", {})
 
         if not isinstance(years, dict):
             years = {}
+
+        brand, name, years = prompt_vehicle_identity(
+            brand,
+            name,
+            years,
+            archive.stem,
+        )
 
         description = info.get("Description", "")
 
@@ -1383,9 +1464,10 @@ def detect_archive(archive):
             archive.stem
         )
 
-        brand, name = prompt_vehicle_identity(
+        brand, name, years = prompt_vehicle_identity(
             brand,
             name,
+            years,
             archive.stem,
         )
 
@@ -1496,6 +1578,7 @@ def upsert_record(registry, meta, active_path, source):
             "type": meta["type"],
             "brand": meta.get("brand"),
             "name": meta["name"],
+            "years": meta.get("years", {}),
             "description": meta.get("description", ""),
             "active_path": str(active_path),
             "created_at": now(),
@@ -1508,6 +1591,7 @@ def upsert_record(registry, meta, active_path, source):
     record["type"] = meta["type"]
     record["brand"] = meta.get("brand")
     record["name"] = meta["name"]
+    record["years"] = meta.get("years", {})
     record["description"] = meta.get("description", "")
     record["active_path"] = str(active_path)
     record["updated_at"] = now()
@@ -1600,7 +1684,15 @@ def install_archive(config, registry, archive, source="installation", note=""):
     save_registry(registry)
 
     success("Mod installé.")
-    success(f"Nom : {meta['name']}")
+    if meta["type"] == "vehicle":
+        success(f"Marque : {meta.get('brand') or 'Non détectée'}")
+        success(f"Modèle : {meta.get('name') or 'Non détecté'}")
+        success(
+            "Génération/année : "
+            f"{vehicle_generation_label(meta.get('years', {}))}"
+        )
+    else:
+        success(f"Nom : {meta['name']}")
     success(f"Type : {meta['type']}")
     success(f"Destination : {destination}")
 
